@@ -1,0 +1,25 @@
+# Credenciales y Configuración (¡Crítico!)
+.env
+
+# Entorno Virtual
+.venv/
+venv/
+env/
+
+# Archivos de Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Archivos de compilación de Arduino
+build/
+bin/
+*.hex
+*.elf
+*.bin
+*.zip
+
+# Logs y archivos temporales
+*.log
+.DS_Store
