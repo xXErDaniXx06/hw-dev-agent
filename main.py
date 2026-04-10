@@ -184,7 +184,13 @@ def iniciar_agente_hw():
                     print(f"🔄 Paso {pasos} - Acción: {block.name}")
                     
                     if block.name == "escribir_y_compilar_arduino":
-                        res = compilar_arduino(crear_sketch(block.input["codigo"]))
+                        # Ahora usamos el nombre que la IA decida o el del archivo actual
+                        nombre_f = block.input.get("nombre_archivo", "sketch_agente.ino")
+                        codigo_f = block.input["codigo"]
+                        
+                        print(f"✍️ Escribiendo y compilando: {nombre_f}")
+                        ruta = crear_sketch(codigo_f, nombre_f.replace(".ino", ""))
+                        res = compilar_arduino(ruta)
                     elif block.name == "subir_codigo_a_placa":
                         res = subir_arduino("sketch_agente")
                     elif block.name == "leer_monitor_serie":
