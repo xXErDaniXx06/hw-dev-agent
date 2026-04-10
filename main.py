@@ -1,106 +1,174 @@
 import os
+import sys
 import subprocess
 import json
+import serial
+import time
 from dotenv import load_dotenv
 from anthropic import Anthropic
 
-# 1. CARGA DE CONFIGURACIÓN
+# 1. CONFIGURACIÓN INICIAL
 load_dotenv()
 client = Anthropic()
 
 def leer_contexto():
-    """Lee las reglas de ingeniería desde el archivo agents.md"""
+    """Carga las reglas del archivo agents.md"""
     try:
         with open("agents.md", "r", encoding="utf-8") as f:
             return f.read()
     except FileNotFoundError:
         return "Eres un ingeniero de hardware experto en Arduino y SDR."
 
-# 2. HERRAMIENTAS DE HARDWARE (MANOS DEL AGENTE)
+# 2. HERRAMIENTAS DE HARDWARE (LAS MANOS) + HERRAMIENTAS DE LECTURA Y ESCRITURA
 
 def obtener_puerto_automatico():
-    """Detecta dinámicamente el puerto donde está el Arduino Uno."""
+    """Detecta el puerto COM donde está el Arduino Uno."""
     try:
         resultado = subprocess.run(['arduino-cli', 'board', 'list', '--json'], capture_output=True, text=True)
         datos = json.loads(resultado.stdout)
-        # Buscamos en la lista de placas detectadas
         for detected in datos:
             if "matching_boards" in detected:
                 for board in detected["matching_boards"]:
                     if "Arduino Uno" in board["name"]:
                         return detected["address"]
-        return "COM7" # Puerto por defecto si falla la detección automática
+        return "COM7" 
     except Exception:
         return "COM7"
 
 def crear_sketch(codigo_cpp, nombre_carpeta="sketch_agente"):
-    """Crea la carpeta y el archivo .ino necesario para arduino-cli."""
     if not os.path.exists(nombre_carpeta):
         os.makedirs(nombre_carpeta)
-    
     ruta_archivo = os.path.join(nombre_carpeta, f"{nombre_carpeta}.ino")
     with open(ruta_archivo, "w", encoding="utf-8") as f:
         f.write(codigo_cpp)
     return nombre_carpeta
 
 def compilar_arduino(ruta_sketch):
-    """Compila el código usando arduino-cli."""
     comando = ['arduino-cli', 'compile', '--fqbn', 'arduino:avr:uno', ruta_sketch]
     resultado = subprocess.run(comando, capture_output=True, text=True)
-    
     if resultado.returncode == 0:
         return f"✅ Compilación exitosa:\n{resultado.stdout}"
     else:
-        return f"❌ Error de compilación (revisa la sintaxis):\n{resultado.stderr}"
+        return f"❌ Error de compilación:\n{resultado.stderr}"
 
 def subir_arduino(ruta_sketch):
-    """Sube el binario compilado a la placa física."""
     puerto = obtener_puerto_automatico()
     comando = ['arduino-cli', 'upload', '-p', puerto, '--fqbn', 'arduino:avr:uno', ruta_sketch]
     resultado = subprocess.run(comando, capture_output=True, text=True)
-    
     if resultado.returncode == 0:
         return f"✅ Subida exitosa al puerto {puerto}:\n{resultado.stdout}"
     else:
         return f"❌ Error al subir a la placa:\n{resultado.stderr}"
 
-# 3. DEFINICIÓN DE HERRAMIENTAS PARA LA IA
+def leer_monitor_serie(segundos=3):
+    """Escucha el puerto serie y devuelve lo que diga el Arduino."""
+    puerto = obtener_puerto_automatico()
+    try:
+        # 9600 es el estándar, Claude deberá usar Serial.begin(9600)
+        with serial.Serial(puerto, 9600, timeout=1) as ser:
+            time.sleep(2) # Tiempo para que el Arduino reinicie tras conectar
+            ser.reset_input_buffer()
+            
+            lineas = []
+            inicio = time.time()
+            while time.time() - inicio < segundos:
+                if ser.in_waiting > 0:
+                    linea = ser.readline().decode('utf-8', errors='ignore').strip()
+                    if linea:
+                        lineas.append(linea)
+            
+            return "\n".join(lineas) if lineas else "No se recibió texto (¿olvidaste Serial.begin(9600) o Serial.println()?)."
+    except Exception as e:
+        return f"❌ Error de conexión serie: {str(e)}"
+
+# --- NUEVAS HERRAMIENTAS DE LECTURA Y ESCRITURA ---
+
+def listar_archivos_repo():
+    """Lista los archivos en el directorio actual para que el agente se ubique."""
+    archivos = [f for f in os.listdir('.') if os.path.isfile(f) or os.path.isdir(f)]
+    return f"Archivos en el repositorio: {', '.join(archivos)}"
+
+def leer_archivo_especifico(ruta):
+    """Permite al agente leer el contenido de un .ino o .cpp existente."""
+    try:
+        with open(ruta, "r", encoding="utf-8") as f:
+            return f.read()
+    except Exception as e:
+        return f"❌ Error al leer {ruta}: {str(e)}"
+
+# --- MODIFICAMOS LA DE ESCRITURA PARA QUE SEA FLEXIBLE ---
+def escribir_archivo_hardware(ruta, contenido):
+    """Escribe o modifica cualquier archivo del repositorio."""
+    try:
+        # Si es un .ino, nos aseguramos de que esté en una carpeta con su mismo nombre
+        if ruta.endswith(".ino"):
+            nombre_carpeta = ruta.replace(".ino", "")
+            if not os.path.exists(nombre_carpeta):
+                os.makedirs(nombre_carpeta)
+            ruta_final = os.path.join(nombre_carpeta, ruta)
+        else:
+            ruta_final = ruta
+            
+        with open(ruta_final, "w", encoding="utf-8") as f:
+            f.write(contenido)
+        return f"✅ Archivo {ruta_final} actualizado correctamente."
+    except Exception as e:
+        return f"❌ Error al escribir: {str(e)}"
+
+# 3. DEFINICIÓN DE HERRAMIENTAS PARA EL CEREBRO (API)
 mis_herramientas = [
     {
-        "name": "escribir_y_compilar_arduino",
-        "description": "Escribe un código de Arduino (C++) y verifica si compila correctamente.",
+        "name": "listar_archivos_repo",
+        "description": "Lista los archivos del repositorio actual.",
+        "input_schema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "leer_archivo_especifico",
+        "description": "Lee el contenido de un archivo (ej: un .ino existente).",
         "input_schema": {
             "type": "object",
             "properties": {
-                "codigo": {
-                    "type": "string",
-                    "description": "El código completo en C++ para el Arduino."
-                }
+                "ruta": {"type": "string", "description": "Nombre del archivo a leer."}
             },
-            "required": ["codigo"]
+            "required": ["ruta"]
         }
     },
     {
-        "name": "subir_codigo_a_placa",
-        "description": "Sube el código ya compilado a la placa física Arduino Uno.",
-        "input_schema": {"type": "object", "properties": {}}
-    }
+        "name": "escribir_y_compilar_arduino",
+        "description": "Escribe el código en un archivo .ino y lo compila.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "nombre_archivo": {"type": "string", "description": "Nombre del archivo (ej: mi_proyecto.ino)."},
+                "codigo": {"type": "string", "description": "Contenido del código C++."}
+            },
+            "required": ["nombre_archivo", "codigo"]
+        }
+    },
+    # Mantener subir_codigo_a_placa y leer_monitor_serie igual...
 ]
 
-# 4. BUCLE PRINCIPAL DEL AGENTE
+# 4. BUCLE DE EJECUCIÓN
 def iniciar_agente_hw():
-    print("🚀 HW-Dev-Agent: Conectado y listo para programar...")
+    print("🚀 HW-Dev-Agent: Conectado. Controlando Arduino...")
     reglas = leer_contexto()
     
-    # Orden inicial del usuario
+    # --- CAPTURA DE MENSAJE DINÁMICO ---
+    # Si el usuario escribe algo después del comando, lo usamos. 
+    # Si no, usamos una orden por defecto.
+    if len(sys.argv) > 1:
+        orden_usuario = " ".join(sys.argv[1:])
+    else:
+        orden_usuario = "Analiza el repositorio actual y dime qué archivos de hardware encuentras."
+
     mensajes = [
-        {"role": "user", "content": "Escribe un programa para que el LED integrado parpadee 3 veces rápido y luego haga una pausa de 1 segundo. Compílalo y súbelo a la placa."}
+        {"role": "user", "content": orden_usuario}
     ]
 
     pasos = 1
     while True:
         respuesta = client.messages.create(
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-4-6", # Tu modelo preferido
             max_tokens=1024,
             system=reglas,
             tools=mis_herramientas,
@@ -108,34 +176,32 @@ def iniciar_agente_hw():
         )
 
         if respuesta.stop_reason == "tool_use":
-            # Guardamos la intención del asistente
             mensajes.append({"role": "assistant", "content": respuesta.content})
             resultados_batch = []
 
-            # Procesamos cada herramienta solicitada
             for block in respuesta.content:
                 if block.type == "tool_use":
-                    print(f"🔄 Paso {pasos} - Ejecutando: {block.name}")
+                    print(f"🔄 Paso {pasos} - Acción: {block.name}")
                     
                     if block.name == "escribir_y_compilar_arduino":
-                        res_texto = compilar_arduino(crear_sketch(block.input["codigo"]))
+                        res = compilar_arduino(crear_sketch(block.input["codigo"]))
                     elif block.name == "subir_codigo_a_placa":
-                        res_texto = subir_arduino("sketch_agente")
+                        res = subir_arduino("sketch_agente")
+                    elif block.name == "leer_monitor_serie":
+                        res = leer_monitor_serie(block.input.get("segundos", 3))
                     else:
-                        res_texto = "Herramienta no reconocida."
+                        res = "Herramienta desconocida."
 
                     resultados_batch.append({
                         "type": "tool_result",
                         "tool_use_id": block.id,
-                        "content": res_texto
+                        "content": res
                     })
             
-            # Devolvemos los resultados a la IA
             mensajes.append({"role": "user", "content": resultados_batch})
             pasos += 1
         else:
-            # Respuesta final cuando ya no necesita más herramientas
-            print("\n=== INFORME DEL AGENTE ===")
+            print("\n=== REPORTE FINAL DEL INGENIERO ===")
             print(respuesta.content[0].text)
             break
 
